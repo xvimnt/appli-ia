@@ -1,3 +1,4 @@
+import json
 import os
 import requests
 import streamlit as st
@@ -28,16 +29,22 @@ def error_message(exc):
     return f"Erreur inattendue : {exc}"
 
 
-def ask_ollama(messages):
-    r = requests.post(
+def stream_ollama(messages):
+    """Envoie la conversation à Ollama et renvoie la réponse morceau par morceau."""
+    with requests.post(
         f"{OLLAMA}/api/chat",
-        json={"model": MODEL, "messages": messages, "stream": False},
+        json={"model": MODEL, "messages": messages, "stream": True},
+        stream=True,
         timeout=300,
-    )
-    data = r.json()
-    if "error" in data:
-        raise RuntimeError(data["error"])
-    return data["message"]["content"]
+    ) as r:
+        # Chaque ligne est un objet JSON contenant un morceau de texte.
+        for line in r.iter_lines():
+            if not line:
+                continue
+            chunk = json.loads(line)
+            if "error" in chunk:
+                raise RuntimeError(chunk["error"])
+            yield chunk.get("message", {}).get("content", "")
 
 
 st.title("Mon assistant IA")
@@ -55,13 +62,13 @@ if prompt := st.chat_input("Posez votre question"):
     # Le prompt système est ajouté au moment de l'appel, pas stocké dans l'historique.
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + st.session_state.msgs
 
-    try:
-        with st.spinner("Réflexion..."):
-            answer = ask_ollama(messages)
-    except Exception as exc:
-        # On retire la question restée sans réponse pour garder un historique cohérent.
-        st.session_state.msgs.pop()
-        st.chat_message("assistant").error(error_message(exc))
-    else:
-        st.session_state.msgs.append({"role": "assistant", "content": answer})
-        st.chat_message("assistant").write(answer)
+    with st.chat_message("assistant"):
+        try:
+            # write_stream affiche le texte au fil de l'eau et renvoie la réponse complète.
+            answer = st.write_stream(stream_ollama(messages))
+        except Exception as exc:
+            # On retire la question restée sans réponse pour garder un historique cohérent.
+            st.session_state.msgs.pop()
+            st.error(error_message(exc))
+        else:
+            st.session_state.msgs.append({"role": "assistant", "content": answer})
